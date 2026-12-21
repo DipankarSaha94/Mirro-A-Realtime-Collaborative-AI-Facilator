@@ -31,6 +31,7 @@ export function valid(fields) {
     return fields && typeof fields === 'object' && !Array.isArray(fields) && Object.entries(fields).every(([k, v]) => {
         if (k === 'type')
             return types.includes(v);
+        if (k === 'diagram') return typeof v === 'string' && v.length <= 64;
         if (k === 'deleted')
             return typeof v === 'boolean';
         if (['x', 'y', 'w', 'h'].includes(k))

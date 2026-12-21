@@ -3,16 +3,17 @@
 <script>
 // Start the authenticated stream before waiting for styles or the module graph.
 if (location.protocol !== 'file:') {
-    const board = /^#([a-f0-9-]{36})\/([a-f0-9]{64})$/.exec(location.hash);
-    if (board) {
+    const board = /^#([a-f0-9-]{36})(?:\/([a-f0-9]{64}))?$/.exec(location.hash);
+    if (board && (board[2] || localStorage.session)) {
         window.initialStream = fetch('/api/boards/' + board[1] + '/stream', {
-            headers: { Authorization: 'Bearer ' + board[2] }
+            headers: { Authorization: 'Bearer ' + (board[2] || localStorage.session) }
         }).catch(() => null);
     }
 }
 </script>
 <link rel="modulepreload" href="./app.js">
 <link rel="modulepreload" href="./model.js">
+<link rel="modulepreload" href="./drawing.js">
 <link rel="modulepreload" href="./notifications.js">
 <link rel="stylesheet" href="./style.css"></head>
 <body>
@@ -30,14 +31,15 @@ if (location.protocol !== 'file:') {
 <input name="password" placeholder="Password · 8+ characters" type="password" required minlength="8" autocomplete="current-password">
 <button class="primary" value="register">Create account</button><button value="login">Sign in</button>
 </form>
-<div id="library" hidden><div id="boards"></div><button class="primary" id="newBoard">＋ New board</button> <button id="logout">Sign out</button></div>
 </section>
 <article><div class="paper yellow">What should<br>we try next?<small>✦ Brainstorm</small></div><div class="paper violet">Make the first<br>step easier.<small>↗ Onboarding</small></div><strong>➤ &nbsp; Maya</strong><div class="paper green">Test with<br>5 people ✓<small>◎ Next steps</small></div></article></main>
+<div id="library" hidden></div>
+<dialog id="manage"></dialog>
 <div id="studio" hidden>
 <canvas></canvas>
 <header><div class="brand"><b>〽</b> mirro</div><button id="title"></button><small id="status">Connecting</small><div class="grow"></div><span id="people"></span><button id="history">History</button><button id="threads">Comments</button><button id="more">•••</button><button id="share">Share</button><button id="ai" class="primary">✦ Facilitate</button></header>
 <nav id="tools"></nav>
-<footer><button id="undo" title="Undo">↶</button><button id="redo" title="Redo">↷</button><button id="minus">−</button><button id="fit">100%</button><button id="plus">＋</button></footer>
+<footer><button id="stats" title="Board statistics (I)" aria-label="Board statistics">▥</button><button id="help" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button><button id="undo" title="Undo">↶</button><button id="redo" title="Redo">↷</button><button id="minus">−</button><button id="fit">100%</button><button id="plus">＋</button></footer>
 <div id="hint">Drag empty space to pan · Scroll to zoom · Shift-click to select multiple · Double-click to edit</div>
 <aside hidden><button id="close">×</button><h3></h3><section id="panel"></section></aside>
 </div><output hidden></output>
@@ -46,9 +48,6 @@ if (location.protocol === 'file:') {
     document.querySelector('#preview').hidden = false;
 } else {
     await import('./app.js');
-    if (document.querySelector('#library').hidden) {
-        document.querySelector('#auth').hidden = false;
-    }
 }
 </script></body></html>
 

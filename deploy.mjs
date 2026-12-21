@@ -3,8 +3,9 @@ import { mkdirSync, lstatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 const files = [
-    'server.mjs', 'http.mjs', 'worker.mjs', 'ai.mjs', 'package.json', 'LICENSE',
-    'public/index.html', 'public/style.css', 'public/app.js', 'public/model.js', 'public/notifications.js'
+    'server.mjs', 'access.mjs', 'http.mjs', 'worker.mjs', 'ai.mjs', 'package.json', 'LICENSE',
+    'public/index.html', 'public/style.css', 'public/app.js', 'public/model.js', 'public/notifications.js', 'public/dashboard.js',
+    'public/drawing.js', 'public/export.js', 'public/pdf-lib.js', 'public/pdf-lib.LICENSE.txt'
 ];
 const upload = process.argv[2] === '--upload';
 const account = process.argv[3];

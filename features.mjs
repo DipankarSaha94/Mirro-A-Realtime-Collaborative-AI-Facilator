@@ -1,0 +1,65 @@
+import {createRequire} from 'node:module';
+import {mkdir,readFile} from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
+const url=process.env.BASE_URL || 'http://localhost:3107';
+const browser=await chromium.launch({channel:'chrome'});
+try {
+    await mkdir('dist/review',{recursive:true});
+    const p=await browser.newPage({viewport:{width:1440,height:850}});
+    p.setDefaultTimeout(8000);
+    const errors=[];
+    p.on('pageerror',err=>errors.push(err.message));
+    const session=await (await p.request.post(url+'/api/eval/session')).json();
+    await p.goto(url+'/#'+session.board_id+'/'+session.owner_token);
+    await p.waitForSelector('text=● Live');
+    await p.keyboard.press('?');
+    await p.waitForSelector('#panel kbd');
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('s');
+    await p.mouse.click(330,200);
+    await p.fill('textarea','APIs & <Queues>');
+    await p.keyboard.press('Enter');
+    await p.waitForSelector('text=● Live');
+    await p.click('#ai');
+    await p.fill('textarea','Design a URL shortener');
+    await p.route('**/ai',async route=>{
+        await new Promise(resolve=>setTimeout(resolve,400));
+        await route.fulfill({status:429,headers:{'Retry-After':'4'}});
+    },{times:1});
+    await p.click('text=Create diagram');
+    await p.waitForSelector('progress');
+    await p.waitForSelector('[role=alert]');
+    await p.click('button:has-text("Try again")');
+    await p.waitForSelector('text=Added to board');
+    await p.waitForSelector('text=● Live');
+    await p.keyboard.press('i');
+    await p.waitForSelector('.statRow');
+    const metrics=await p.locator('.statRow b').allTextContents();
+    assert.equal(metrics[0],'11');
+    assert.equal(metrics[2],'1');
+    await p.keyboard.press('Escape');
+    await p.mouse.move(10,10);
+    await p.screenshot({path:'dist/review/diagram.png'});
+    async function save(label,filename){
+        const download=p.waitForEvent('download');
+        await p.getByRole('button',{name:label,exact:true}).click();
+        await (await download).saveAs('dist/review/'+filename);
+    }
+    await p.click('#more');
+    await save('Export SVG','board.svg');
+    const svg=await readFile('dist/review/board.svg','utf8');
+    assert.ok(!svg.includes('<image') && svg.includes('<path') && svg.includes('<text'));
+    assert.ok(svg.includes('APIs &amp; &lt;Queues&gt;'));
+    assert.equal((svg.match(/data-type="connector"/g)||[]).length,5);
+    await save('Export PDF','board.pdf');
+    const pdf=await readFile('dist/review/board.pdf');
+    assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
+    await save('Export PNG','board.png');
+    await p.click('text=Retrospective');
+    await p.waitForSelector('text=● Live');
+    await p.click('#more');
+    await save('PDF · One page per frame','frames.pdf');
+    assert.deepEqual(errors,[]);
+    console.log('Shortcuts, stats, AI retry, vector exports, frame pages and PNG passed');
+}finally{await browser.close()}

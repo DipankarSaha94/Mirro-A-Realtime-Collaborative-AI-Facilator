@@ -5,9 +5,9 @@ import { gzipSync } from 'node:zlib';
 const routes = [];
 
 const assets = new Map();
-for (const name of ['index.html', 'style.css', 'app.js', 'model.js', 'notifications.js']) {
+for (const name of ['index.html', 'style.css', 'app.js', 'model.js', 'notifications.js', 'dashboard.js', 'drawing.js', 'export.js', 'pdf-lib.js', 'pdf-lib.LICENSE.txt']) {
     const data = readFileSync(new URL('./public/' + name, import.meta.url));
-    const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
+    const type = name.endsWith('.txt') ? 'text/plain' : name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
     const etag = 'W/"' + createHash('sha256').update(data).digest('hex') + '"';
     assets.set(name === 'index.html' ? '/' : '/' + name, { data, gzip: gzipSync(data), type, etag });
 }

@@ -11,7 +11,7 @@ export function configuration(env = process.env) {
 
 const format = {
     cluster: 'Group every note ID exactly once by theme into {"groups":[{"label":"short theme","ids":["id"]}]}. Copy IDs verbatim.',
-    diagram: 'Design the requested architecture as a directed graph with 3-10 nodes. Return {"nodes":["name"],"edges":[[0,1]]} using zero based indices and short names.',
+    diagram: 'Design the requested architecture as a directed graph with 3-10 nodes. Return {"nodes":["name"],"edges":[[0,1]]} using zero based indices and concise names up to 32 characters. Start with the client or entry point. Connect every component. Avoid self loops and duplicate edges.',
     summary: 'Summarize the board with decisions and actionable next steps as {"summary":"string","actions":["string"]}.',
     critique: 'Review the supplied system design. Give 1-5 specific, actionable findings about reliability, scaling or security. Return {"findings":[{"id":"exact component ID","text":"issue and suggested fix"}]}. Use only supplied component IDs.'
 };

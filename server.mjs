@@ -1,14 +1,23 @@
 import { router, listen, acceptsGzip } from './http.mjs';
 import { createGzip, constants } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID as uid, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { promisify } from 'node:util';
-const derive = promisify(scrypt);
+import { chmodSync } from 'node:fs';
+import { randomUUID as uid } from 'node:crypto';
+import { installAccess } from './access.mjs';
 import { Worker } from 'node:worker_threads';
 import { Board, valid } from './public/model.js';
 import { configuration } from './ai.mjs';
 const ai = configuration();
-const db = new DatabaseSync(process.env.DB || 'mirro.sqlite');
+const databasePath = process.env.DB || 'mirro.sqlite';
+const db = new DatabaseSync(databasePath);
+// VACUUM INTO captures committed WAL data as well as the base database.
+if (databasePath !== ':memory:' && db.prepare('PRAGMA user_version').get().user_version === 0 &&
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='grants'").get()) {
+    const backup = databasePath + '.before-members-' + Date.now() + '.sqlite';
+    db.prepare('VACUUM INTO ?').run(backup);
+    chmodSync(backup, 0o600);
+    console.log('Saved pre-upgrade database', backup);
+}
 db.exec(`PRAGMA journal_mode=${process.env.SQLITE_JOURNAL === 'DELETE' ? 'DELETE' : 'WAL'};
 PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS ai_usage(board TEXT, time INTEGER);
@@ -33,7 +42,7 @@ setInterval(() => {
         if (!room.clients.size && Date.now() - room.lastUsed > 300000) rooms.delete(id);
     }
 }, 60000).unref();
-const token = () => randomBytes(32).toString('hex');
+
 const writer = role => ['editor', 'owner'].includes(role);
 
 app.get('/healthz', (req, res) => {
@@ -113,61 +122,11 @@ function commit(room, ops) {
     broadcast(room, { ops });
 }
 
-function grant(board, role, name) {
-    const key = token();
-    sql('INSERT INTO grants VALUES(?,?,?,?)').run(key, board, role, name);
-    return key;
-}
-
-function create(owner, title, space) {
-    const id = uid();
-    sql('INSERT INTO boards VALUES(?,?,?,?,NULL)').run(id, title, space, owner);
-    return { board_id: id, owner_token: grant(id, 'owner', owner) };
-}
-app.post(['/api/login', '/api/register'], async (req, res) => {
-    const { name, password } = req.body;
-    if (!/^[\w-]{2,32}$/.test(name || '') || typeof password !== 'string' || password.length < 8)
-        return res.sendStatus(400);
-    const register = req.path === '/api/register';
-    const stored = sql('SELECT hash FROM users WHERE name=?').get(name)?.hash;
-    const salt = register ? token() : stored?.split('.')[0] || token();
-    const hash = await derive(password, salt, 64);
-    if (register) {
-        if (!sql('INSERT OR IGNORE INTO users VALUES(?,?)').run(name, salt + '.' + hash.toString('hex')).changes)
-            return res.sendStatus(409);
-    }
-    else if (!stored || !timingSafeEqual(hash, Buffer.from(stored.split('.')[1], 'hex')))
-        return res.sendStatus(401);
-    const key = token();
-    sql('INSERT INTO sessions VALUES(?,?)').run(key, name);
-    res.json({ token: key, name });
-});
-const bearer = req => req.headers.authorization?.replace(/^Bearer /, '') || '';
-app.all('/api/boards', (req, res) => {
-    const name = sql('SELECT name FROM sessions WHERE token=?').get(bearer(req))?.name;
-    if (!name)
-        return res.sendStatus(401);
-    if (req.method === 'POST')
-        return res.json(create(name, String(req.body.title || 'Untitled'), String(req.body.space || 'Personal')));
-    res.json(sql("SELECT id,title,space,token FROM boards JOIN grants ON board=id WHERE owner=? AND role='owner'").all(name));
-});
 const evaluation = process.env.ENABLE_EVAL === 'true';
-if (evaluation)
-    app.post('/api/eval/session', (req, res) => {
-        const session = create('Owner', 'Evaluation', 'Demo');
-        for (const role of ['editor', 'commenter', 'viewer'])
-            session[role + '_token'] = grant(session.board_id, role, role);
-        res.json(session);
-    });
-const access = (id, key) => sql('SELECT role,name,title,space FROM grants JOIN boards ON board=id WHERE board=? AND token=?').get(id, key);
 const api = router('/api/boards/:id');
-api.get('/', (req, res) => res.json({ ...req.user, ai: ai.provider !== 'local', ...ai }));
-api.post('/share', (req, res) => {
-    const { role, name } = req.body;
-    if (req.user.role !== 'owner' || !['editor', 'commenter', 'viewer'].includes(role))
-        return res.sendStatus(403);
-    res.json({ token: grant(req.room.id, role, /^[\w-]{1,32}$/.test(name || '') ? name : role) });
-});
+const authorize = installAccess(db, app, api, rooms);
+api.get('', (req, res) => res.json({ ...req.user, ai: ai.provider !== 'local', ...ai }));
+
 if (evaluation) {
     api.get('/objects', (req, res) => res.json({ objects: req.room.model.list() }));
     function change(req, res) {
@@ -193,7 +152,7 @@ api.post('/comments', (req, res) => {
 
 function postComment(req, object, text, author) {
     const comment = { id: uid(), board: req.room.id, object, author, text, time: Date.now() };
-    const sender = author === 'Mirro AI' ? '' : bearer(req);
+    const sender = author === 'Mirro AI' ? '' : req.recipient;
     db.exec('BEGIN');
     try {
         sql('INSERT INTO comments VALUES(?,?,?,?,?,?)').run(...Object.values(comment));
@@ -213,7 +172,7 @@ api.post('/notifications/read', (req, res) => {
     const { ids } = req.body;
     if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string'))
         return res.sendStatus(400);
-    const recipient = bearer(req);
+    const recipient = req.recipient;
     // Only mark the entries displayed when the user clicked, even if a new reply arrived.
     sql(`UPDATE notifications SET seen=1 WHERE recipient=?
          AND comment_id IN (SELECT value FROM json_each(?))`).run(recipient, JSON.stringify(ids));
@@ -236,7 +195,7 @@ api.post('/restore/:version', (req, res) => {
     const model = req.room.model;
     const changes = model.list().map(o => ({ id: o.id, fields: { deleted: true } }));
     for (const { id, ...fields } of JSON.parse(row.data))
-        changes.push({ id, fields: { color: '', from: '', to: '', deleted: false, ...fields } });
+        changes.push({ id, fields: { color: '', from: '', to: '', diagram: '', deleted: false, ...fields } });
     commit(req.room, model.stamp(changes, 'server'));
     res.sendStatus(204);
 });
@@ -270,9 +229,16 @@ api.post('/ai', async (req, res) => {
     activeWorkers++;
     worker.once('exit', () => activeWorkers--);
     const timeout = setTimeout(() => { worker.terminate(); res.sendStatus(504); }, 60000);
+    res.once('close', () => {
+        if (!res.writableEnded) {
+            clearTimeout(timeout);
+            worker.terminate();
+        }
+    });
     worker.once('message', result => {
         clearTimeout(timeout);
-        if (res.headersSent) return;
+        if (res.headersSent || res.destroyed) return;
+        if (!authorize(req) || !writer(req.user.role)) return res.sendStatus(403);
         if (task === 'critique' && result.findings) {
             const comments = result.findings.filter(f => !req.room.model.get(f.id)?.deleted)
                 .map(f => postComment(req, f.id, f.text, 'Mirro AI'));
@@ -295,7 +261,7 @@ api.get('/stream', (req, res) => {
         client.on('error', () => res.destroy());
         client.pipe(res);
     }
-    client.recipient = bearer(req);
+    client.recipient = req.recipient;
     room.clients.add(client);
     const inbox = sql(`SELECT c.*, n.seen FROM notifications n JOIN comments c ON c.id=n.comment_id
         WHERE n.recipient=? AND c.board=? ORDER BY c.time DESC,c.rowid DESC`).all(client.recipient, room.id);
@@ -303,10 +269,20 @@ api.get('/stream', (req, res) => {
     room.snapshotJSON ??= JSON.stringify(room.model.snapshot());
     const user = { ...req.user, ai: ai.provider !== 'local', ...ai };
     client.write('{"snapshot":' + room.snapshotJSON + ',"user":' + JSON.stringify(user) + ',"inbox":' + JSON.stringify(inbox) + '}\n');
+    client.sessionKey = req.sessionKey;
+    broadcast(room,{connections:room.clients.size});
     const heartbeat = setInterval(() => client.write('{}\n'), 15000);
-    res.on('close', () => {
+    const expiry = req.account && setTimeout(() => {
+        client.detach();
+        client.end(JSON.stringify({accessChanged:'signed-out'}) + '\n');
+    }, Math.max(1, req.account.expires - Date.now()));
+    client.detach = () => {
+        clearTimeout(expiry);
         clearInterval(heartbeat);
-        room.clients.delete(client);
+        if (room.clients.delete(client)) broadcast(room,{connections:room.clients.size});
+    };
+    res.on('close', () => {
+        client.detach();
         if (compressed) client.destroy();
     });
 });
@@ -324,8 +300,7 @@ api.post('/sync', (req, res) => {
     res.sendStatus(204);
 });
 listen(Number(process.env.PORT || 3000), req => {
-    req.user = access(req.params.id, bearer(req));
-    if (!req.user)
+    if (!authorize(req))
         return false;
     const role = req.user.role;
     const endpoint = req.path.slice(('/api/boards/' + req.params.id).length);

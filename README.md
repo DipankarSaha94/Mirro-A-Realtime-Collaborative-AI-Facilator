@@ -14,9 +14,32 @@ $env:ENABLE_EVAL = "true"
 npm.cmd start
 ```
 
-Open [Mirro](http://localhost:3000). Register a username and a password of at least eight characters. Create a board and enter a workspace name. The board title takes you back to your library. Workspace names group boards under the account. Permissions are per board.
+Open [Mirro](http://localhost:3000). Register a username and a password of at least eight characters. Choose **New board**, enter a title and select or type a workspace name. The board title takes you back to your dashboard.
 
 For an instant presentation, run `node demo.mjs` in another terminal. Each run creates a fresh retro with six notes and prints four private links. Open the owner and editor links side by side. Keep owner links out of screenshots and public commits. Set `BASE_URL` for a different host.
+
+## Accounts and sharing
+
+* **My boards** lists the boards you own. Creating a board makes you its owner. Only owners can manage access or issue guest links.
+* **Shared with me** lists boards assigned to your registered username. Select the tab again to refresh. Account board addresses use `/#<board_id>` and require an authorized session.
+* **My workspaces** groups boards by workspace. Owners can create workspaces and assign access to existing and future boards with **Manage members**. Workspace names are scoped to their owner. Members can work on shared boards according to their role. Only the owner creates boards in that workspace.
+* **Manage members** is available from an owned board card or **Share → Manage members**. Enter an existing, case-sensitive username, choose a role and select **Add member**. This grants immediate access without email. Change the role with the selector, or remove the member. Connected clients reload on role change and leave on removal.
+* **Account settings** lets you change your password using your current password. Other sessions are signed out. Sessions expire seven days after login. **Sign out** invalidates the active server session.
+
+| Role | View | Comment | Edit, run AI and restore | Manage access |
+| --- | --- | --- | --- | --- |
+| Owner | Yes | Yes | Yes | Yes |
+| Editor | Yes | Yes | Yes | No |
+| Commenter | Yes | Yes | No | No |
+| Viewer | Yes | No | No | No |
+
+Direct board roles take precedence over workspace roles, including a more restrictive board role. Resetting a board override restores inherited access. Removing workspace membership leaves direct permissions intact. To fully remove access, check direct grants and revoke any guest links the person may have. A guest link grants its role to anyone holding it until revoked. Its display name does not verify identity. Manage links under **Manage members**. Offline copies and exports cannot be recalled.
+
+### Upgrading an existing database
+
+Stop the previous server before switching versions. Ensure enough space for one database copy. On first startup with a legacy SQLite database the server saves a consistent `*.before-members-*.sqlite` backup beside the database, then migrates memberships in a transaction. Protect the backup like the live database. Accounts must sign back in. Open owned boards from **My boards** to replace old owner bookmarks. Guest share links and evaluation tokens continue working. Legacy evaluation boards are identified by their original Demo workspace, Evaluation title, Owner label and three default role grants. New evaluation boards are independent of account names.
+
+For the permission walkthrough, sign into two different accounts in separate browser profiles. Assign the second user an editor role on a workspace. Open the board through **Shared with me**, downgrade that board to viewer, reset to editor and remove workspace membership. Confirm each change in the second browser. See [access control](access.mjs) and [migration and authorization tests](access.test.mjs).
 
 ### Facilitation modes
 
@@ -38,7 +61,23 @@ For an instant presentation, run `node demo.mjs` in another terminal. Each run c
 | 15–17 min | Use the commenter link to select a note and post `@Owner review this`. Show the notification. Restore the saved version. | Comments use object IDs. Restore emits newer field writes and saves the displaced board first. |
 | 17–20 min | Show the tests and discuss same-field conflicts, load time and deployment constraints. | [API tests](mirro.test.mjs) and [browser test](smoke.mjs). |
 
-Drag empty space to pan, scroll to zoom, click the zoom percentage to fit, press Delete to remove selected objects and use Ctrl/Cmd+Z or Shift+Ctrl/Cmd+Z for undo and redo. The **•••** menu includes retro and journey templates, voice input where supported, PNG, SVG with an embedded raster image, and print-to-PDF. Voice requires browser support and microphone permission.
+### Board controls and exports
+
+Press **?** for keyboard shortcuts or **I** for board statistics. Statistics show object counts by type, selected items, connected tabs, comments, pending edits and zoom. Multiple tabs from one person count separately. Drag empty space to pan, scroll to zoom and press **0** to fit. Use **Delete** to remove selected objects and **Ctrl/Cmd+Z** or **Shift+Ctrl/Cmd+Z** to undo or redo.
+
+Open **•••** for retrospective and journey templates, voice input (requires browser support and microphone permission), and exports. Shift-click several objects before opening the menu to choose **Selection only**. Connectors between selected endpoints come along automatically.
+
+- **Export SVG** writes vector paths and selectable text grouped by object. **Export PNG** produces a bitmap.
+- **Export PDF** fits the content to A4, chooses orientation and adds a title and page numbers. **PDF · One page per frame** exports all frames, including objects whose centers fall inside each frame. Overlapping frames can share objects.
+- PDF generation runs in the browser using a locally bundled copy of [pdf-lib](public/pdf-lib.LICENSE.txt). For characters outside the built-in font, choose **Save as PDF** in the browser print dialog so the system can render those characters.
+
+### Architecture diagrams and AI feedback
+
+Choose **Facilitate → Create diagram** with a prompt such as “Design a URL shortener with a gateway, cache, service and database.” Mirro arranges linked components in columns, labels and colors them by role and routes connectors between cards. Drag a card to adjust the layout. Undo removes the generated batch in one step.
+
+The AI panel shows the current stage and elapsed time. You can dismiss it while work continues, cancel generation or retry a failed request. Design critique posts comments and cannot be cancelled mid-post. A retry may consume provider quota.
+
+With the same isolated Chrome setup used for the smoke test below, run `node features.mjs` with `AI_PROVIDER=local` on the server. The test simulates a rate limit, retries generation and checks shortcuts, statistics and downloads under `dist/review`.
 
 ## Comment notifications
 
@@ -172,6 +211,6 @@ Use a single long-running Node 24 instance with a persistent writable volume. Th
 
 **Hosted verification** — The alwaysdata deployment returned HTTP 200 for health and evaluation session creation. Chrome verified editor-to-owner sync, viewer write denial, mention notifications, thread navigation and data after reload. A separate six-context collaboration test preserved all six edits, including an offline change alongside a concurrent move. See the benchmark section for hosted load times. The server reported Gemini configuration. Live provider generation, voice, persistence across a hosted restart, Docker and the GitHub Actions run still need verification.
 
-Board links and sessions are bearer credentials without expiry or revocation. Evaluation mode permits anonymous board creation. AI request limits do not prevent database growth or guarantee a spending cap. Use a dedicated free-tier key, monitor usage and disable evaluation after judging. Broader production use needs registration limits, grant revocation, stricter client clock validation and durable job processing.
+Guest links are bearer credentials with manual revocation. Evaluation mode permits anonymous board creation. AI request limits do not prevent database growth or guarantee a spending cap. Use a dedicated free-tier key, monitor usage and disable evaluation after judging. Broader production use needs registration limits, stricter client clock validation and durable job processing.
 
 [MIT license](LICENSE)
