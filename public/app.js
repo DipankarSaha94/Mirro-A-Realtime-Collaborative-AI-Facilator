@@ -1,4 +1,5 @@
 import { Board, types } from './model.js';
+import { createInbox } from './notifications.js';
 const $ = s => document.querySelector(s), uid = () => crypto.randomUUID();
 const [id, key] = location.hash.slice(1).split('/');
 const session = localStorage.session;
@@ -16,6 +17,10 @@ window.onunhandledrejection = e => notify(e.reason.message);
 
 async function api(path, body, token = key || session) {
     const r = await fetch(path.startsWith('/api') ? path : base + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.status === 429) {
+        const seconds = Number(r.headers.get('Retry-After')) || 60;
+        throw Error('AI request limit reached. Try again in ' + (seconds < 60 ? seconds + ' seconds.' : Math.ceil(seconds / 60) + ' minutes.'));
+    }
     if (!r.ok)
         throw Error(({ 401: 'Sign in again', 403: 'Permission denied', 409: 'Username already taken', 502: 'Check AI provider settings' })[r.status] || 'Request failed (' + r.status + ')');
     if (r.headers.get('content-type')?.includes('json'))
@@ -113,6 +118,7 @@ async function start() {
         sending = false;
         flush();
     }
+    const inbox = createInbox(user.name, api, openThread);
     async function connect() {
         while (true) {
             try {
@@ -131,12 +137,18 @@ async function start() {
                     for (const line of parts) {
                         const msg = JSON.parse(line);
                         if (msg.snapshot) {
+                            inbox.load(msg.inbox || []);
                             model.load(msg.snapshot);
                             model.apply(pending);
                             online = true;
                             flush();
                             refresh();
-                            api('/comments').then(list => { comments = list; draw(); });
+                            api('/comments').then(list => {
+                                const known = new Set(list.map(c => c.id));
+                                comments = list.concat(comments.filter(c => !known.has(c.id)));
+                                renderComments();
+                                draw();
+                            });
                         }
                         if (msg.ops) {
                             model.apply(msg.ops);
@@ -147,15 +159,10 @@ async function start() {
                             draw();
                         }
                         if (msg.comment) {
-                            comments.push(msg.comment);
-                            if (msg.comment.text.includes('@' + user.name)) {
-                                notify(msg.comment.author + ' mentioned you');
-                                $('#threads').textContent = 'Comments •';
-                            }
-                            if (mode === 'Comments')
-                                threads();
-                            draw();
+                            addComment(msg.comment);
+                            if (msg.incoming) inbox.receive(msg.comment);
                         }
+                        if (msg.read) inbox.mark(msg.read);
                     }
                 }
             }
@@ -527,6 +534,35 @@ async function start() {
                 notify('Link copied');
             });
     };
+    function addComment(comment) {
+        if (comments.some(c => c.id === comment.id)) return;
+        comments.push(comment);
+        renderComments();
+        draw();
+    }
+    function openThread(m) {
+        const o = model.get(m.object);
+        if (!o || o.deleted) return notify('This object was deleted.');
+        selected = new Set([m.object]);
+        choose('select');
+        const available = Math.max(160, innerWidth - 350);
+        z = Math.max(.02, Math.min(1.25, available / (Math.abs(o.w) + 100), (innerHeight - 160) / (Math.abs(o.h) + 80)));
+        ox = available / 2 + 30 - (o.x + o.w / 2) * z;
+        oy = innerHeight / 2 - (o.y + o.h / 2) * z;
+        threads();
+        draw();
+        const target = document.getElementById('comment-' + m.id);
+        target?.scrollIntoView({ block: 'nearest' });
+        target?.focus({ preventScroll: true });
+    }
+    function renderComments() {
+        const list = $('#commentList');
+        if (!list) return;
+        const object = list.dataset.object;
+        list.replaceChildren();
+        for (const m of comments.filter(c => !object || c.object === object))
+            button(list, m.author + ' · ' + m.text, () => openThread(m)).id = 'comment-' + m.id;
+    }
     function threads() {
         show('Comments');
         $('#threads').textContent = 'Comments';
@@ -534,20 +570,38 @@ async function start() {
         info(object ? 'Selected object · use @name to mention' : 'Select an object to start a thread');
         if (object)
             action('Show all', () => { selected.clear(); threads(); draw(); });
-        for (const m of comments.filter(c => !object || c.object === object))
-            action(m.author + ' · ' + m.text, () => {
-                const o = model.get(m.object);
-                if (!o)
-                    return;
-                selected = new Set([m.object]);
-                ox = innerWidth * .4 - o.x * z;
-                oy = innerHeight * .4 - o.y * z;
-                threads();
-                draw();
-            });
+        const list = document.createElement('div');
+        list.id = 'commentList';
+        list.dataset.object = object || '';
+        panel.append(list);
+        renderComments();
         if (object && user.role !== 'viewer') {
             const text = input('Add a comment');
-            action('Post', () => api('/comments', { object, text: text.value }));
+            const post = action('Post', async () => {
+                const message = text.value.trim();
+                if (!message || post.disabled) return;
+                if (!online || pending.some(op => op.id === object))
+                    return notify('Wait for Live, then post again. Your draft is still here.');
+                if (!model.get(object)?.type || model.get(object).deleted)
+                    return notify('This object is no longer available. Select another object.');
+                post.disabled = text.disabled = true;
+                try {
+                    addComment(await api('/comments', { object, text: message }));
+                    text.value = '';
+                    notify('Comment posted');
+                } catch (error) {
+                    notify(error.message.includes('(400)') ? 'Could not find this object on the server. Check that it has synced.' : error.message);
+                } finally {
+                    text.disabled = false;
+                    post.disabled = !text.value.trim();
+                    text.focus();
+                }
+            });
+            post.disabled = true;
+            text.oninput = () => post.disabled = !text.value.trim();
+            text.onkeydown = e => {
+                if (e.key === 'Enter' && !e.isComposing) post.click();
+            };
         }
     }
     $('#threads').onclick = threads;
@@ -567,22 +621,39 @@ async function start() {
     $('#ai').hidden = !edit;
     $('#ai').onclick = () => {
         show('✦ Facilitator');
-        info(user.ai ? 'AI enabled · sends content to OpenAI' : 'Local demo · keyword and template rules');
+        info(user.ai ? 'Sends content to ' + (user.provider === 'gemini' ? 'Gemini' : 'OpenAI') + ' · ' + user.model : 'Local demo · keyword and template rules');
         action('Cluster selected stickies', () => run('cluster'));
         const prompt = input('Describe a system', 'Draw a URL shortener', 'textarea');
         action('Create diagram', () => run('diagram', prompt.value));
         action('Summarize & list actions', () => run('summary'));
+        if (user.ai) action('Critique system design', () => run('critique'));
     };
     async function run(task, prompt) {
         if (pending.length || !online)
             return notify('Wait for Live before running');
         const ids = [...selected];
-        if (task === 'cluster' && !ids.some(id => model.get(id)?.type === 'sticky'))
+        if (task === 'cluster' && !ids.some(id => model.get(id)?.type === 'sticky' && model.get(id).text))
             return notify('Select sticky notes with text first');
         show('✦ Facilitator');
         info('Reading board…');
         const progress = info('Generating ' + task + '…');
-        const result = await api('/ai', { task, prompt, ids });
+        let result;
+        try {
+            result = await api('/ai', { task, prompt, ids });
+            if (result.error) throw Error(result.error);
+        } catch (error) {
+            progress.textContent = error.message;
+            if (progress.isConnected) action('Back to facilitator', () => $('#ai').click());
+            return;
+        }
+        const source = result.provider === 'gemini' ? 'Gemini' : result.provider === 'openai' ? 'OpenAI' : 'Local demo';
+        if (task === 'critique') {
+            result.comments.forEach(addComment);
+            if (result.comments.length) openThread(result.comments[0]);
+            else close();
+            notify(source + ' · ' + result.comments.length + ' design comments added');
+            return;
+        }
         progress.textContent = 'Placing results…';
         const changes = [];
         const [left, top, width] = bounds();
@@ -609,7 +680,7 @@ async function start() {
         selected.clear();
         close();
         fit();
-        notify('Added to board · Undo to revert');
+        notify(result.fallback ? 'AI quota reached · Local demo result added · Undo to revert' : source + ' · Added to board · Undo to revert');
     }
     $('#more').onclick = () => {
         show('Board tools');

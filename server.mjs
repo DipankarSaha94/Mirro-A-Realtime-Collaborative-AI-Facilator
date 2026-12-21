@@ -5,8 +5,13 @@ import { promisify } from 'node:util';
 const derive = promisify(scrypt);
 import { Worker } from 'node:worker_threads';
 import { Board, valid } from './public/model.js';
+import { configuration } from './ai.mjs';
+const ai = configuration();
 const db = new DatabaseSync(process.env.DB || 'mirro.sqlite');
-db.exec(`PRAGMA journal_mode=WAL;
+db.exec(`PRAGMA journal_mode=${process.env.SQLITE_JOURNAL === 'DELETE' ? 'DELETE' : 'WAL'};
+PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS ai_usage(board TEXT, time INTEGER);
+CREATE INDEX IF NOT EXISTS ai_usage_time ON ai_usage(time);
 CREATE TABLE IF NOT EXISTS users(name PRIMARY KEY, hash);
 CREATE TABLE IF NOT EXISTS sessions(token PRIMARY KEY,name);
 CREATE TABLE IF NOT EXISTS boards(id PRIMARY KEY,title,space,owner,snapshot);
@@ -14,11 +19,59 @@ CREATE TABLE IF NOT EXISTS grants(token PRIMARY KEY,board,role,name);
 CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY,board,data);
 CREATE INDEX IF NOT EXISTS byboard ON changes(board);
 CREATE TABLE IF NOT EXISTS versions(id PRIMARY KEY,board,time,label,data);
-CREATE TABLE IF NOT EXISTS comments(id PRIMARY KEY,board,object,author,text,time);`);
+CREATE TABLE IF NOT EXISTS comments(id PRIMARY KEY,board,object,author,text,time);
+CREATE TABLE IF NOT EXISTS notifications(
+    recipient TEXT, comment_id TEXT, seen INTEGER DEFAULT 0,
+    PRIMARY KEY(recipient, comment_id)
+);`);
 const sql = q => db.prepare(q);
 const app = router(), rooms = new Map();
+// Disconnected rooms can always be reconstructed from the snapshot and log.
+setInterval(() => {
+    for (const [id, room] of rooms) {
+        if (!room.clients.size && Date.now() - room.lastUsed > 300000) rooms.delete(id);
+    }
+}, 60000).unref();
 const token = () => randomBytes(32).toString('hex');
 const writer = role => ['editor', 'owner'].includes(role);
+
+app.get('/healthz', (req, res) => {
+    try {
+        sql('SELECT id FROM boards LIMIT 1').get();
+        res.json({ status: 'ok' });
+    } catch {
+        res.sendStatus(503);
+    }
+});
+
+// The global budget also covers anonymous evaluation boards and survives restarts.
+function limit(name, fallback) {
+    const value = Number(process.env[name] ?? fallback);
+    if (!Number.isSafeInteger(value) || value < 1) throw Error('Invalid ' + name);
+    return value;
+}
+const perMinute = limit('AI_BOARD_PER_MINUTE', 6);
+const perDay = limit('AI_DAILY_LIMIT', 100);
+const maxWorkers = limit('AI_CONCURRENCY', 2);
+let activeWorkers = 0;
+function reserveAI(board) {
+    if (activeWorkers >= maxWorkers) return 3;
+    const now = Date.now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        sql('DELETE FROM ai_usage WHERE time<=?').run(now - 86400000);
+        const daily = sql('SELECT count(*) AS n, min(time) AS oldest FROM ai_usage').get();
+        const recent = sql('SELECT count(*) AS n, min(time) AS oldest FROM ai_usage WHERE board=? AND time>?').get(board, now - 60000);
+        const until = Math.max(daily.n >= perDay ? daily.oldest + 86400000 : 0,
+            recent.n >= perMinute ? recent.oldest + 60000 : 0);
+        if (!until) sql('INSERT INTO ai_usage VALUES(?,?)').run(board, now);
+        db.exec('COMMIT');
+        return Math.max(0, Math.ceil((until - now) / 1000));
+    } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+    }
+}
 
 function broadcast(room, msg) {
     const line = JSON.stringify(msg) + '\n';
@@ -27,8 +80,11 @@ function broadcast(room, msg) {
 }
 
 function open(id) {
-    if (rooms.has(id))
-        return rooms.get(id);
+    if (rooms.has(id)) {
+        const room = rooms.get(id);
+        room.lastUsed = Date.now();
+        return room;
+    }
     const model = new Board();
     const snapshot = sql('SELECT snapshot FROM boards WHERE id=?').get(id).snapshot;
     if (snapshot)
@@ -36,7 +92,7 @@ function open(id) {
     const tail = sql('SELECT data FROM changes WHERE board=? ORDER BY seq').all(id);
     for (const row of tail)
         model.apply(JSON.parse(row.data));
-    const room = { model, clients: new Set(), id, count: tail.length };
+    const room = { model, clients: new Set(), id, count: tail.length, lastUsed: Date.now() };
     rooms.set(id, room);
     return room;
 }
@@ -103,7 +159,7 @@ if (evaluation)
     });
 const access = (id, key) => sql('SELECT role,name,title,space FROM grants JOIN boards ON board=id WHERE board=? AND token=?').get(id, key);
 const api = router('/api/boards/:id');
-api.get('/', (req, res) => res.json({ ...req.user, ai: !!process.env.OPENAI_API_KEY }));
+api.get('/', (req, res) => res.json({ ...req.user, ai: ai.provider !== 'local', ...ai }));
 api.post('/share', (req, res) => {
     const { role, name } = req.body;
     if (req.user.role !== 'owner' || !['editor', 'commenter', 'viewer'].includes(role))
@@ -130,10 +186,39 @@ api.post('/comments', (req, res) => {
     const { object, text } = req.body;
     if (!req.room.model.get(object)?.type || typeof text !== 'string' || !text.trim())
         return res.sendStatus(400);
-    const comment = { id: uid(), board: req.room.id, object, author: req.user.name, text, time: Date.now() };
-    sql('INSERT INTO comments VALUES(?,?,?,?,?,?)').run(...Object.values(comment));
-    broadcast(req.room, { comment });
-    res.json(comment);
+    res.json(postComment(req, object, text, req.user.name));
+});
+
+function postComment(req, object, text, author) {
+    const comment = { id: uid(), board: req.room.id, object, author, text, time: Date.now() };
+    const sender = author === 'Mirro AI' ? '' : bearer(req);
+    db.exec('BEGIN');
+    try {
+        sql('INSERT INTO comments VALUES(?,?,?,?,?,?)').run(...Object.values(comment));
+        sql(`INSERT INTO notifications(recipient,comment_id)
+             SELECT token, ? FROM grants WHERE board=? AND token<>?`).run(comment.id, comment.board, sender);
+        db.exec('COMMIT');
+    } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+    }
+    for (const client of req.room.clients)
+        client.write(JSON.stringify({ comment, incoming: client.recipient !== sender }) + '\n');
+    return comment;
+}
+
+api.post('/notifications/read', (req, res) => {
+    const { ids } = req.body;
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string'))
+        return res.sendStatus(400);
+    const recipient = bearer(req);
+    // Only mark the entries displayed when the user clicked, even if a new reply arrived.
+    sql(`UPDATE notifications SET seen=1 WHERE recipient=?
+         AND comment_id IN (SELECT value FROM json_each(?))`).run(recipient, JSON.stringify(ids));
+    for (const client of req.room.clients)
+        if (client.recipient === recipient)
+            client.write(JSON.stringify({ read: ids }) + '\n');
+    res.sendStatus(204);
 });
 
 function save(room, label) {
@@ -155,22 +240,55 @@ api.post('/restore/:version', (req, res) => {
 });
 api.post('/ai', async (req, res) => {
     const { task, prompt, ids } = req.body;
-    if (!['cluster', 'diagram', 'summary'].includes(task))
+    if (!['cluster', 'diagram', 'summary', 'critique'].includes(task))
         return res.sendStatus(400);
-    const notes = req.room.model.list().filter(o => o.text && (task !== 'cluster' || (o.type === 'sticky' && ids?.includes(o.id)))).map(({ id, text }) => ({ id, text }));
+    if (task === 'diagram' && (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4000))
+        return res.json({error:'Enter a system description of up to 4,000 characters.'});
+    const objects = req.room.model.list();
+    const selected = new Set(Array.isArray(ids) ? ids : []);
+    let notes = task === 'diagram' ? [] : objects.filter(o => o.text && (task !== 'cluster' || (o.type === 'sticky' && selected.has(o.id)))).map(({ id, text }) => ({ id, text }));
+    if (task === 'critique') {
+        if (ai.provider === 'local') return res.json({error:'Configure an AI provider for design critique.'});
+        const links = objects.filter(o => o.type === 'connector');
+        notes = objects.filter(o => ['rect','ellipse'].includes(o.type) && o.text)
+            .map(({id,text}) => ({id,text, connectsTo:links.filter(l => l.from === id).map(l => l.to)}));
+        if (!notes.length) return res.json({error:'Create a diagram with labelled shapes first.'});
+    }
     if (task === 'cluster' && !notes.length)
         return res.sendStatus(400);
-    const worker = new Worker(new URL('./worker.mjs', import.meta.url), { workerData: { task, prompt, notes } });
+    const job = {task, notes, prompt: task === 'diagram' ? prompt : undefined};
+    if (Buffer.byteLength(JSON.stringify(job)) > 256000)
+        return res.json({error:'This board is too large for one AI request. Reduce the input and retry.'});
+    const retry = reserveAI(req.room.id);
+    if (retry) {
+        res.setHeader('Retry-After', retry);
+        return res.sendStatus(429);
+    }
+    const worker = new Worker(new URL('./worker.mjs', import.meta.url), { workerData: job });
+    activeWorkers++;
+    worker.once('exit', () => activeWorkers--);
     const timeout = setTimeout(() => { worker.terminate(); res.sendStatus(504); }, 60000);
-    worker.once('message', result => { clearTimeout(timeout); res.json(result); });
+    worker.once('message', result => {
+        clearTimeout(timeout);
+        if (res.headersSent) return;
+        if (task === 'critique' && result.findings) {
+            const comments = result.findings.filter(f => !req.room.model.get(f.id)?.deleted)
+                .map(f => postComment(req, f.id, f.text, 'Mirro AI'));
+            return res.json({provider: result.provider, comments});
+        }
+        res.json(result);
+    });
     worker.once('error', () => { clearTimeout(timeout); if (!res.headersSent)
         res.sendStatus(502); });
 });
 api.get('/stream', (req, res) => {
     const room = req.room;
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+    res.recipient = bearer(req);
     room.clients.add(res);
-    res.write(JSON.stringify({ snapshot: room.model.snapshot() }) + '\n');
+    const inbox = sql(`SELECT c.*, n.seen FROM notifications n JOIN comments c ON c.id=n.comment_id
+        WHERE n.recipient=? AND c.board=? ORDER BY c.time DESC,c.rowid DESC`).all(res.recipient, room.id);
+    res.write(JSON.stringify({ snapshot: room.model.snapshot(), inbox }) + '\n');
     const heartbeat = setInterval(() => res.write('{}\n'), 15000);
     res.on('close', () => { clearInterval(heartbeat); room.clients.delete(res); });
 });
@@ -192,7 +310,9 @@ listen(Number(process.env.PORT || 3000), req => {
     if (!req.user)
         return false;
     const role = req.user.role;
-    if (req.method !== 'GET' && !writer(role) && req.path !== '/api/boards/' + req.params.id + '/presence' && !(role === 'commenter' && req.path === '/api/boards/' + req.params.id + '/comments'))
+    const endpoint = req.path.slice(('/api/boards/' + req.params.id).length);
+    const personal = req.method === 'POST' && ['/presence', '/notifications/read'].includes(endpoint);
+    if (req.method !== 'GET' && !writer(role) && !personal && !(role === 'commenter' && endpoint === '/comments'))
         return false;
     req.room = open(req.params.id);
     return true;

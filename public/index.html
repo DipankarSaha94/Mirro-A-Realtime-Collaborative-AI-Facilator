@@ -1,11 +1,16 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Mirro • Collaborative whiteboard</title><link rel="stylesheet" href="/style.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Mirro • Collaborative whiteboard</title><link rel="stylesheet" href="./style.css"></head>
 <body>
 <main id="home"><section>
 <div class="brand"><b>〽</b> mirro</div>
 <h1>Room to think<br>together<span>.</span></h1>
 <p>A shared canvas for ideas, diagrams and team retros.</p>
-<form id="auth">
+<div id="preview" hidden>
+<p>You're viewing a local preview. Open the running app to sign in and collaborate.</p>
+<a class="primary" href="http://localhost:3000/" style="display:inline-block;padding:12px 18px;border-radius:9px;text-decoration:none">Open Mirro ↗</a>
+<p>Server offline? Run <code>npm start</code> in the project folder.</p>
+</div>
+<form id="auth" method="post" hidden>
 <input name="name" placeholder="Username" required pattern="[a-zA-Z0-9_\-]{2,32}" autocomplete="username">
 <input name="password" placeholder="Password · 8+ characters" type="password" required minlength="8" autocomplete="current-password">
 <button class="primary" value="register">Create account</button><button value="login">Sign in</button>
@@ -21,6 +26,15 @@
 <div id="hint">Drag empty space to pan · Scroll to zoom · Shift-click to select multiple · Double-click to edit</div>
 <aside hidden><button id="close">×</button><h3></h3><section id="panel"></section></aside>
 </div><output hidden></output>
-<script type="module" src="/app.js"></script></body></html>
+<script type="module">
+if (location.protocol === 'file:') {
+    document.querySelector('#preview').hidden = false;
+} else {
+    await import('./app.js');
+    if (document.querySelector('#library').hidden) {
+        document.querySelector('#auth').hidden = false;
+    }
+}
+</script></body></html>
 
 

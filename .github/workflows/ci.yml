@@ -1,0 +1,28 @@
+name: Mirro checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm test
+      - run: npm run bundle
+      - name: Test the deployment archive and persistent storage
+        run: |
+          mkdir -p dist/site
+          tar -xzf dist/mirro.tar.gz -C dist/site
+          export PORT=3107 HOST=127.0.0.1 ENABLE_EVAL=true AI_PROVIDER=local SQLITE_JOURNAL=DELETE
+          export DB="$RUNNER_TEMP/mirro.sqlite"
+          node dist/site/server.mjs &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3107/healthz
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.55.1
+          PLAYWRIGHT_PATH="$RUNNER_TEMP/browser/node_modules/playwright" BASE_URL=http://127.0.0.1:3107 node smoke.mjs
+          test -s "$DB"

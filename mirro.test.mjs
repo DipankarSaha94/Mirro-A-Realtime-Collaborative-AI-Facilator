@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { Board } from './public/model.js';
 test('field registers converge despite duplicate and reordered delivery', () => {
     const a = new Board(), b = new Board();
@@ -20,9 +21,13 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
     const folder = mkdtempSync(join(tmpdir(), 'mirro-'));
     let proc, url;
     async function start() {
-        proc = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, DB: join(folder, 'test.sqlite'), PORT: '0', ENABLE_EVAL: 'true', OPENAI_API_KEY: '' }, stdio: ['ignore', 'pipe', 'inherit'] });
+        proc = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, DB: join(folder, 'test.sqlite'), HOST: '127.0.0.1', PORT: '0', ENABLE_EVAL: 'true', AI_PROVIDER: 'local', GEMINI_API_KEY: '', OPENAI_API_KEY: '', AI_BOARD_PER_MINUTE:'3', AI_DAILY_LIMIT:'4', AI_CONCURRENCY:'2' }, stdio: ['ignore', 'pipe', 'inherit'] });
         const [line] = await once(proc.stdout, 'data');
-        url = 'http://127.0.0.1:' + String(line).trim().split(' ').at(-1);
+        const message = stripVTControlCharacters(line.toString());
+        const port = message.match(/Mirro listening on (\d+)/)?.[1];
+        assert.ok(port, 'Missing server port in startup message: ' + message);
+        url = 'http://127.0.0.1:' + port;
+        assert.deepEqual(await fetch(url + '/healthz').then(r => r.json()), {status:'ok'});
     }
     async function stop() { if (proc?.exitCode === null && !proc.killed) {
         proc.kill();
@@ -44,7 +49,27 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
     await request('/share', { role: 'editor' }, 'editor', 'POST', 403);
     await request('/comments', {}, 'viewer', 'POST', 403);
     const { id } = await request('/objects', { type: 'sticky', text: 'Fix speed' });
-    await request('/comments', { object: id, text: '@Owner review' }, 'commenter');
+    const comment = await request('/comments', { object: id, text: '@Owner review' }, 'commenter');
+    async function inbox(role) {
+        const response = await fetch(url + '/api/boards/' + s.board_id + '/stream', {
+            headers: { Authorization: 'Bearer ' + s[role + '_token'] }
+        });
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let line = '';
+        try {
+            while (!line.includes('\n')) {
+                const { value, done } = await reader.read();
+                assert.equal(done, false);
+                line += value;
+            }
+            return JSON.parse(line.split('\n')[0]).inbox;
+        } finally {
+            await reader.cancel();
+        }
+    }
+    assert.deepEqual(await inbox('commenter'), []);
+    assert.equal((await inbox('owner'))[0].seen, 0);
+    await request('/notifications/read', { ids: [comment.id] }, 'viewer', 'POST', 204);
     assert.equal((await request('/comments', null, 'viewer')).length, 1);
     await request('/versions', {}, 'owner', 'POST', 201);
     const editors = await Promise.all(Array.from({ length: 10 }, (_, i) => request('/share', { role: 'editor', name: 'editor' + i })));
@@ -56,6 +81,8 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
     await Promise.all([{ x: 12 }, { text: 'Fix error' }].map(fields => request('/objects/' + id, fields, 'editor', 'PATCH')));
     await stop();
     await start();
+    assert.equal((await inbox('viewer'))[0].seen, 1);
+    assert.equal((await inbox('owner'))[0].seen, 0);
     const { objects } = await request('/objects');
     assert.equal(objects.length, 101);
     assert.equal(objects[0].x, 12);
@@ -64,6 +91,17 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
         const result = await request('/ai', { task, ids: [id], prompt: 'URL shortener' });
         assert.ok(result.nodes || result.groups || result.actions);
     }
+    await request('/ai', {task:'summary'}, 'editor', 'POST', 429);
+    const other = await fetch(url + '/api/eval/session', {method:'POST'}).then(r => r.json());
+    const summary = () => fetch(url + '/api/boards/' + other.board_id + '/ai', {
+        method:'POST', headers:{Authorization:'Bearer ' + other.owner_token}, body:JSON.stringify({task:'summary'})
+    });
+    assert.equal((await summary()).status, 200);
+    await stop();
+    await start();
+    const blocked = await summary();
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
     const [version] = await request('/versions');
     await request('/restore/' + version.id, {}, 'owner', 'POST', 204);
     assert.equal((await request('/objects')).objects.length, 1);

@@ -1,4 +1,6 @@
 .git
 *.sqlite*
 .env
+.env.*
+dist/
 node_modules

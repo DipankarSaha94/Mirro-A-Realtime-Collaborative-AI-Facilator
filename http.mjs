@@ -14,11 +14,15 @@ export function router(prefix = '') {
 
 export function listen(port, authorize) {
     const server = createServer(async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('X-Frame-Options', 'DENY');
         res.sendStatus = code => { res.writeHead(code); res.end(); };
         res.json = value => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
         try {
             req.path = new URL(req.url, 'http://localhost').pathname;
-            const file = { '/': 'index.html', '/app.js': 'app.js', '/model.js': 'model.js', '/style.css': 'style.css' };
+            const file = { '/': 'index.html', '/app.js': 'app.js', '/model.js': 'model.js', '/notifications.js': 'notifications.js', '/style.css': 'style.css' };
             if (Object.hasOwn(file, req.path)) {
                 const name = file[req.path];
                 res.setHeader('Content-Type', name.endsWith('js') ? 'text/javascript' : name.endsWith('css') ? 'text/css' : 'text/html; charset=utf-8');
@@ -50,6 +54,6 @@ export function listen(port, authorize) {
                 res.end();
         }
     });
-    server.listen(port, process.env.HOST, () => console.log('Mirro listening on', server.address().port));
+    server.listen(port, process.env.HOST || process.env.IP, () => console.log('Mirro listening on', server.address().port));
 }
 
