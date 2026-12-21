@@ -1,6 +1,23 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 const routes = [];
+
+const assets = new Map();
+for (const name of ['index.html', 'style.css', 'app.js', 'model.js', 'notifications.js']) {
+    const data = readFileSync(new URL('./public/' + name, import.meta.url));
+    const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
+    const etag = 'W/"' + createHash('sha256').update(data).digest('hex') + '"';
+    assets.set(name === 'index.html' ? '/' : '/' + name, { data, gzip: gzipSync(data), type, etag });
+}
+
+export function acceptsGzip(req) {
+    return (req.headers['accept-encoding'] || '').split(',').some(value => {
+        const [coding, quality] = value.trim().toLowerCase().split(/\s*;\s*q=/);
+        return coding === 'gzip' && (quality === undefined || Number(quality) > 0);
+    });
+}
 
 export function router(prefix = '') {
     const api = {};
@@ -22,11 +39,16 @@ export function listen(port, authorize) {
         res.json = value => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
         try {
             req.path = new URL(req.url, 'http://localhost').pathname;
-            const file = { '/': 'index.html', '/app.js': 'app.js', '/model.js': 'model.js', '/notifications.js': 'notifications.js', '/style.css': 'style.css' };
-            if (Object.hasOwn(file, req.path)) {
-                const name = file[req.path];
-                res.setHeader('Content-Type', name.endsWith('js') ? 'text/javascript' : name.endsWith('css') ? 'text/css' : 'text/html; charset=utf-8');
-                return res.end(readFileSync(new URL('./public/' + name, import.meta.url)));
+            const asset = assets.get(req.path);
+            if (asset) {
+                res.setHeader('Cache-Control', 'public, no-cache');
+                res.setHeader('ETag', asset.etag);
+                res.setHeader('Vary', 'Accept-Encoding');
+                if (req.headers['if-none-match'] === asset.etag) return res.sendStatus(304);
+                res.setHeader('Content-Type', asset.type + '; charset=utf-8');
+                if (!acceptsGzip(req)) return res.end(asset.data);
+                res.setHeader('Content-Encoding', 'gzip');
+                return res.end(asset.gzip);
             }
             for (const route of routes) {
                 const match = route.path.exec(req.path);

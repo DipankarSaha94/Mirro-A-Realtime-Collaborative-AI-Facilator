@@ -62,13 +62,38 @@ if (!key) {
 else
     start();
 
+async function* messages(response) {
+    if (!response?.ok) throw Error(response?.status === 403 ? 'Permission denied' : 'Board connection failed');
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) return;
+            const lines = (buffer + value).split('\n');
+            buffer = lines.pop();
+            for (const line of lines) if (line) yield JSON.parse(line);
+        }
+    } finally {
+        await reader.cancel().catch(() => {});
+    }
+}
+
+function openStream() {
+    return fetch(base + '/stream', { headers: { Authorization: 'Bearer ' + key } });
+}
+
 async function start() {
     const cache = 'board:' + id + ':' + key;
     const pendingKey = cache + ':pending:' + (sessionStorage.tabId ||= uid());
-    let user;
+    let user, initial, stream;
     try {
-        user = await api('/');
-        localStorage[cache] = JSON.stringify(user);
+        stream = messages(await (window.initialStream || openStream()));
+        delete window.initialStream;
+        initial = (await stream.next()).value;
+        if (!initial?.snapshot) throw Error('Board connection closed');
+        user = initial.user || await api('/');
+        try { localStorage[cache] = JSON.stringify(user); } catch { /* Storage may be full. */ }
     }
     catch (e) {
         if (navigator.onLine || !localStorage[cache])
@@ -84,7 +109,7 @@ async function start() {
     $('#share').hidden = user.role !== 'owner';
     const model = new Board(), peer = uid(), peers = new Map();
     let pending = JSON.parse(localStorage[pendingKey] || '[]'), online = false, sending = false, comments = [];
-    if (localStorage[cache + 'rows'])
+    if (!initial && localStorage[cache + 'rows'])
         model.load(JSON.parse(localStorage[cache + 'rows']));
     model.apply(pending);
     let cacheTimer;
@@ -98,7 +123,11 @@ async function start() {
             notify('Board too large for offline cache');
         } }, 500);
     }
-    function status() { $('#status').textContent = online ? (pending.length ? 'Saving…' : '● Live') : 'Offline · local edits'; }
+    let painted = false;
+    function status() {
+        $('#status').textContent = !online ? 'Offline · local edits'
+            : !painted ? 'Drawing…' : pending.length ? 'Saving…' : '● Live';
+    }
     async function flush() {
         status();
         if (!online || sending || !pending.length)
@@ -119,54 +148,47 @@ async function start() {
         flush();
     }
     const inbox = createInbox(user.name, api, openThread);
+    function receive(msg) {
+        if (msg.snapshot) {
+            inbox.load(msg.inbox || []);
+            model.load(msg.snapshot);
+            model.apply(pending);
+            painted = false;
+            online = true;
+            flush();
+            refresh();
+            api('/comments').then(list => {
+                const known = new Set(list.map(c => c.id));
+                comments = list.concat(comments.filter(c => !known.has(c.id)));
+                renderComments();
+                draw();
+            });
+        }
+        if (msg.ops) {
+            model.apply(msg.ops);
+            refresh();
+        }
+        if (msg.peer && msg.peer !== peer) {
+            peers.set(msg.peer, { ...msg, time: Date.now() });
+            draw();
+        }
+        if (msg.comment) {
+            addComment(msg.comment);
+            if (msg.incoming) inbox.receive(msg.comment);
+        }
+        if (msg.read) inbox.mark(msg.read);
+    }
     async function connect() {
+        if (initial) {
+            receive(initial);
+            initial = null;
+        }
         while (true) {
             try {
-                const stream = await fetch(base + '/stream', { headers: { Authorization: 'Bearer ' + key } });
-                if (!stream.ok)
-                    throw Error();
-                const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
-                let buffer = '';
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done)
-                        break;
-                    buffer += value;
-                    const parts = buffer.split('\n');
-                    buffer = parts.pop();
-                    for (const line of parts) {
-                        const msg = JSON.parse(line);
-                        if (msg.snapshot) {
-                            inbox.load(msg.inbox || []);
-                            model.load(msg.snapshot);
-                            model.apply(pending);
-                            online = true;
-                            flush();
-                            refresh();
-                            api('/comments').then(list => {
-                                const known = new Set(list.map(c => c.id));
-                                comments = list.concat(comments.filter(c => !known.has(c.id)));
-                                renderComments();
-                                draw();
-                            });
-                        }
-                        if (msg.ops) {
-                            model.apply(msg.ops);
-                            refresh();
-                        }
-                        if (msg.peer && msg.peer !== peer) {
-                            peers.set(msg.peer, { ...msg, time: Date.now() });
-                            draw();
-                        }
-                        if (msg.comment) {
-                            addComment(msg.comment);
-                            if (msg.incoming) inbox.receive(msg.comment);
-                        }
-                        if (msg.read) inbox.mark(msg.read);
-                    }
-                }
-            }
-            catch { }
+                stream ??= messages(await openStream());
+                for await (const msg of stream) receive(msg);
+            } catch { /* Retry after a dropped connection. */ }
+            stream = null;
             online = false;
             status();
             await new Promise(r => setTimeout(r, 1200));
@@ -334,6 +356,11 @@ async function start() {
                 ctx.fillStyle = '#6042dc';
                 ctx.font = 'bold 15px system-ui';
                 ctx.fillText('◤ ' + p.name, p.x, p.y);
+            }
+            // The first Live frame must have a sized, interactive canvas.
+            if (online && !painted) {
+                painted = true;
+                status();
             }
         });
     }

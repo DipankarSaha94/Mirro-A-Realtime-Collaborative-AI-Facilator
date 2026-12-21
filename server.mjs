@@ -1,4 +1,5 @@
-import { router, listen } from './http.mjs';
+import { router, listen, acceptsGzip } from './http.mjs';
+import { createGzip, constants } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID as uid, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -101,6 +102,7 @@ function commit(room, ops) {
     const { id, model } = room;
     sql('INSERT INTO changes(board,data) VALUES(?,?)').run(id, JSON.stringify(ops));
     model.apply(ops);
+    room.snapshotJSON = undefined;
     if (++room.count >= 100) {
         db.exec('BEGIN');
         sql('UPDATE boards SET snapshot=? WHERE id=?').run(JSON.stringify(model.snapshot()), id);
@@ -283,14 +285,30 @@ api.post('/ai', async (req, res) => {
 });
 api.get('/stream', (req, res) => {
     const room = req.room;
+    const compressed = acceptsGzip(req);
+    if (compressed) res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
-    res.recipient = bearer(req);
-    room.clients.add(res);
+    // Flush each message so a single small cursor or comment arrives immediately.
+    const client = compressed ? createGzip({level: 2, flush: constants.Z_SYNC_FLUSH}) : res;
+    if (compressed) {
+        client.on('error', () => res.destroy());
+        client.pipe(res);
+    }
+    client.recipient = bearer(req);
+    room.clients.add(client);
     const inbox = sql(`SELECT c.*, n.seen FROM notifications n JOIN comments c ON c.id=n.comment_id
-        WHERE n.recipient=? AND c.board=? ORDER BY c.time DESC,c.rowid DESC`).all(res.recipient, room.id);
-    res.write(JSON.stringify({ snapshot: room.model.snapshot(), inbox }) + '\n');
-    const heartbeat = setInterval(() => res.write('{}\n'), 15000);
-    res.on('close', () => { clearInterval(heartbeat); room.clients.delete(res); });
+        WHERE n.recipient=? AND c.board=? ORDER BY c.time DESC,c.rowid DESC`).all(client.recipient, room.id);
+    // Share only the board rows across readers. Permissions and inboxes are per grant.
+    room.snapshotJSON ??= JSON.stringify(room.model.snapshot());
+    const user = { ...req.user, ai: ai.provider !== 'local', ...ai };
+    client.write('{"snapshot":' + room.snapshotJSON + ',"user":' + JSON.stringify(user) + ',"inbox":' + JSON.stringify(inbox) + '}\n');
+    const heartbeat = setInterval(() => client.write('{}\n'), 15000);
+    res.on('close', () => {
+        clearInterval(heartbeat);
+        room.clients.delete(client);
+        if (compressed) client.destroy();
+    });
 });
 api.post('/presence', (req, res) => {
     const { peer, x, y } = req.body;

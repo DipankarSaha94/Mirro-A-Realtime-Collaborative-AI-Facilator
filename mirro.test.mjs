@@ -50,10 +50,12 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
     await request('/comments', {}, 'viewer', 'POST', 403);
     const { id } = await request('/objects', { type: 'sticky', text: 'Fix speed' });
     const comment = await request('/comments', { object: id, text: '@Owner review' }, 'commenter');
-    async function inbox(role) {
+    async function firstFrame(role, encoding = 'gzip') {
         const response = await fetch(url + '/api/boards/' + s.board_id + '/stream', {
-            headers: { Authorization: 'Bearer ' + s[role + '_token'] }
+            headers: { Authorization: 'Bearer ' + s[role + '_token'], 'Accept-Encoding': encoding },
+            signal: AbortSignal.timeout(5000)
         });
+        assert.equal(response.headers.get('content-encoding'), encoding === 'gzip' ? 'gzip' : null);
         const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
         let line = '';
         try {
@@ -62,11 +64,15 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
                 assert.equal(done, false);
                 line += value;
             }
-            return JSON.parse(line.split('\n')[0]).inbox;
+            const frame = JSON.parse(line.split('\n')[0]);
+            assert.equal(frame.user.role, role);
+            assert.equal(frame.user.token, undefined);
+            return frame;
         } finally {
             await reader.cancel();
         }
     }
+    const inbox = async role => (await firstFrame(role)).inbox;
     assert.deepEqual(await inbox('commenter'), []);
     assert.equal((await inbox('owner'))[0].seen, 0);
     await request('/notifications/read', { ids: [comment.id] }, 'viewer', 'POST', 204);
@@ -79,6 +85,10 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
             await request('/objects', { type: 'rect', x: i, y: j }, i);
     }));
     await Promise.all([{ x: 12 }, { text: 'Fix error' }].map(fields => request('/objects/' + id, fields, 'editor', 'PATCH')));
+    const snapshot = (await firstFrame('viewer', 'identity')).snapshot;
+    assert.equal(snapshot.length, 101);
+    assert.equal(snapshot[0][1].values.text, 'Fix error');
+    assert.deepEqual((await firstFrame('editor')).snapshot, snapshot);
     await stop();
     await start();
     assert.equal((await inbox('viewer'))[0].seen, 1);
@@ -105,4 +115,5 @@ test('roles, concurrent writes, worker, compaction, restart and restore', async 
     const [version] = await request('/versions');
     await request('/restore/' + version.id, {}, 'owner', 'POST', 204);
     assert.equal((await request('/objects')).objects.length, 1);
+    assert.equal((await firstFrame('viewer')).snapshot[0][1].values.text, 'Fix speed');
 });

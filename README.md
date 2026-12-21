@@ -82,6 +82,27 @@ Other types are `rect`, `ellipse`, `text`, `connector` and `frame`. Commenters c
 
 ## Verification
 
+### Benchmark a 2,000-object board
+
+Run these commands from the repository root. The local command expects Mirro running with `ENABLE_EVAL=true` in another terminal. The hosted command works independently.
+
+| Command | Target |
+| --- | --- |
+| `npm.cmd run benchmark` | Localhost port 3000, or the address set in `BASE_URL` |
+| `npm.cmd run benchmark -- --live` | Public alwaysdata deployment |
+| `npm.cmd run benchmark -- --live --clients=6` | Six simultaneous Chrome contexts on the hosted board |
+| `npm.cmd run benchmark -- --show-link` | Print the private editor URL for visual inspection. Click the zoom percentage to fit all notes. |
+
+Use `npm` instead of `npm.cmd` outside Windows. The benchmark needs installed Chrome and Playwright. It checks `PLAYWRIGHT_PATH`, local packages and the bundled Codex runtime. If Playwright is missing, run `npm install --no-save --package-lock=false playwright`.
+
+Each invocation creates **one persistent test board** with 2,000 sticky notes in a 50 × 40 grid. It uses no AI credits. The seed and object verification requests run before the timed navigation. Each browser starts with a fresh context. **liveMs** measures navigation to the Live indicator. **editableMs** includes opening a note and verifying its expected text in an editable field. All clients must finish in under 2,000 ms to pass. Exit codes are 0 for pass, 1 for a missed time target and 2 for a setup or verification error. This measures initial interactivity only. Test pan and zoom separately using the optional private link.
+
+**Measured results on alwaysdata** — For the same benchmark, a single browser took 2,327 ms before optimization and 1,687 ms afterward. In the optimized six-context run, editable times were 1,451, 1,351, 1,531, 1,531, 1,519 and 1,535 ms. All 2,000 object IDs were verified. These are individual runs. Network conditions and shared hosting load can change the result.
+
+The HTML starts fetching the authenticated stream while the browser loads CSS and preloads the JavaScript modules. The first stream message includes the user's permissions and inbox alongside the board snapshot. Only the serialized board rows are reused across clients, and any edit invalidates that copy. Gzip reduces transfer size while flushing every live update. Static files are compressed at startup and revalidated with ETags. Restart the server after changing static files.
+
+### Automated checks
+
 Run `npm test` for convergence, permission denials, comments, concurrent writes from ten editor grants, compaction, restart, local worker modes and version restore. Tests use a disposable SQLite database.
 
 For the optional Chrome smoke test install Playwright separately and set `PLAYWRIGHT_PATH` to its module directory if needed. Start an isolated server with evaluation enabled and no AI key. Set `BASE_URL` to its address (test default `http://localhost:3107`) and run `node smoke.mjs`. This creates test data. It registers a user, checks diagram undo/redo, seeds 2,000 objects and edits through six isolated Chrome contexts including an offline edit. Local runs reached an editable note in 0.84–1.32 seconds per context. Timing covers navigation through opening the text editor. Hosted latency and sustained frame rate still need measurement.
@@ -149,7 +170,7 @@ docker run --rm -p 3000:3000 -v mirro-data:/data -e ENABLE_EVAL=true -e GEMINI_A
 
 Use a single long-running Node 24 instance with a persistent writable volume. The container sets `DB=/data/mirro.sqlite`. Outside Docker the default is `mirro.sqlite`. The server honors `PORT` (default 3000). Leave `HOST` unset in the container. Terminate HTTPS at a proxy that allows long-lived responses and disables stream buffering. Run the demo and smoke checks against the deployed address before submitting a live link.
 
-**Hosted verification** — The alwaysdata deployment returned HTTP 200 for health and evaluation session creation. Chrome verified editor-to-owner sync, viewer write denial, mention notifications, thread navigation and data after reload. Six simultaneous Chrome contexts on a 2,000-object board preserved all six edits, including an offline change alongside a concurrent move. Navigation to opening an editable note took 2.53–3.20 seconds across those contexts. A separate single-context run took 2.77 seconds. These hosted measurements exceeded the two-second target. The server reported Gemini configuration. Live provider generation, voice, persistence across a hosted restart, Docker and the GitHub Actions run still need verification.
+**Hosted verification** — The alwaysdata deployment returned HTTP 200 for health and evaluation session creation. Chrome verified editor-to-owner sync, viewer write denial, mention notifications, thread navigation and data after reload. A separate six-context collaboration test preserved all six edits, including an offline change alongside a concurrent move. See the benchmark section for hosted load times. The server reported Gemini configuration. Live provider generation, voice, persistence across a hosted restart, Docker and the GitHub Actions run still need verification.
 
 Board links and sessions are bearer credentials without expiry or revocation. Evaluation mode permits anonymous board creation. AI request limits do not prevent database growth or guarantee a spending cap. Use a dedicated free-tier key, monitor usage and disable evaluation after judging. Broader production use needs registration limits, grant revocation, stricter client clock validation and durable job processing.
 

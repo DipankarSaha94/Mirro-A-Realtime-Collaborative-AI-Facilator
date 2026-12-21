@@ -1,5 +1,20 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Mirro • Collaborative whiteboard</title><link rel="stylesheet" href="./style.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Mirro • Collaborative whiteboard</title>
+<script>
+// Start the authenticated stream before waiting for styles or the module graph.
+if (location.protocol !== 'file:') {
+    const board = /^#([a-f0-9-]{36})\/([a-f0-9]{64})$/.exec(location.hash);
+    if (board) {
+        window.initialStream = fetch('/api/boards/' + board[1] + '/stream', {
+            headers: { Authorization: 'Bearer ' + board[2] }
+        }).catch(() => null);
+    }
+}
+</script>
+<link rel="modulepreload" href="./app.js">
+<link rel="modulepreload" href="./model.js">
+<link rel="modulepreload" href="./notifications.js">
+<link rel="stylesheet" href="./style.css"></head>
 <body>
 <main id="home"><section>
 <div class="brand"><b>〽</b> mirro</div>
