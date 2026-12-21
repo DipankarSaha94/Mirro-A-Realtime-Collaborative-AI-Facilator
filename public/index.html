@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Mirro • Collaborative whiteboard</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<main id="home"><section>
+<div class="brand"><b>〽</b> mirro</div>
+<h1>Room to think<br>together<span>.</span></h1>
+<p>A shared canvas for ideas, diagrams and team retros.</p>
+<form id="auth">
+<input name="name" placeholder="Username" required pattern="[a-zA-Z0-9_\-]{2,32}" autocomplete="username">
+<input name="password" placeholder="Password · 8+ characters" type="password" required minlength="8" autocomplete="current-password">
+<button class="primary" value="register">Create account</button><button value="login">Sign in</button>
+</form>
+<div id="library" hidden><div id="boards"></div><button class="primary" id="newBoard">＋ New board</button> <button id="logout">Sign out</button></div>
+</section>
+<article><div class="paper yellow">What should<br>we try next?<small>✦ Brainstorm</small></div><div class="paper violet">Make the first<br>step easier.<small>↗ Onboarding</small></div><strong>➤ &nbsp; Maya</strong><div class="paper green">Test with<br>5 people ✓<small>◎ Next steps</small></div></article></main>
+<div id="studio" hidden>
+<canvas></canvas>
+<header><div class="brand"><b>〽</b> mirro</div><button id="title"></button><small id="status">Connecting</small><div class="grow"></div><span id="people"></span><button id="history">History</button><button id="threads">Comments</button><button id="more">•••</button><button id="share">Share</button><button id="ai" class="primary">✦ Facilitate</button></header>
+<nav id="tools"></nav>
+<footer><button id="undo" title="Undo">↶</button><button id="redo" title="Redo">↷</button><button id="minus">−</button><button id="fit">100%</button><button id="plus">＋</button></footer>
+<div id="hint">Drag empty space to pan · Scroll to zoom · Shift-click to select multiple · Double-click to edit</div>
+<aside hidden><button id="close">×</button><h3></h3><section id="panel"></section></aside>
+</div><output hidden></output>
+<script type="module" src="/app.js"></script></body></html>
+
+
