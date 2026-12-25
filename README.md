@@ -4,9 +4,48 @@ Mirro is a shared whiteboard for retrospectives and architecture workshops. A te
 
 [Open the live whiteboard](https://mirro-ai.alwaysdata.net/) · [Check server health](https://mirro-ai.alwaysdata.net/healthz)
 
+[Architecture and data model](ARCHITECTURE.md) · [Environment example](.env.example) · [Test logins](#test-logins) · [Feature status](#feature-status) · [Evaluation API](#evaluation-api) · [AI usage log](#ai-usage-log)
+
+## Test logins
+
+**No shared password is required.** For an account, open the live link in a private window, choose a unique username (2–32 letters, numbers, underscores or hyphens) and a new password (8+ characters), and click **Create account**. Sign out and sign back in with those credentials to test login. Create a board to become its owner.
+
+For all four test roles on one board, run the following in PowerShell with Node.js 24 in the repository root. This creates a fresh hosted evaluation board with six sample notes. It prints four private links that sign you into that board directly.
+
+```powershell
+$env:BASE_URL = "https://mirro-ai.alwaysdata.net"
+node demo.mjs
+Remove-Item Env:BASE_URL
+```
+
+Open the owner and editor links side by side. Move a note as editor and check the owner view. As commenter, select that note and post an `@Owner` mention. Click the owner's bell to open the thread. Verify the viewer cannot change the note. Keep links private and use sample content only. Each run creates a separate persistent board.
+
+## Feature status
+
+| Area | Status and evidence | Limits |
+| --- | --- | --- |
+| M1 Workspaces and permissions | Implemented. [Access tests](access.test.mjs) cover accounts, role changes and revocation. | Anyone holding a valid guest link has its role. |
+| M2 Canvas | Implemented. Select, move, resize, connect, pan, zoom, undo and redo. | Undo history belongs to each tab and clears on reload. |
+| M3 Realtime collaboration | Implemented. [Integration tests](mirro.test.mjs) exercise ten editor grants. [Chrome smoke test](smoke.mjs) exercises six sessions and offline replay. | Keep the tab open through reconnect. Concurrent replacements of the same text choose one value. |
+| M4 Persistence and history | Implemented. Snapshot compaction, restart replay and restore have automated coverage. See [benchmark](#benchmark-a-2000-object-board) for the 2,000-object test. | Time to edit varies by run and host. |
+| M5 Comments | Implemented. Threads, mentions, persistent inbox and read state have browser coverage. | Notifications appear inside the board. |
+| M6 AI facilitator | Implemented. Cluster, diagram and summary run in a worker with progress. The requester can undo each generated batch. | Live inference needs a provider key and available quota. Local mode uses rules. |
+| G1 Exports and templates | Implemented. [Browser checks](features.mjs) exercise PNG, SVG, PDF and retrospective frames. User journey is also available. | Some PDF characters require browser print. |
+| G2 Panning | Viewport culling and drawing caches implemented. | Sustained frame rate at 2,000 objects remains unverified. |
+| Bonus | Voice input and AI design critique implemented. | Voice needs browser support and permission. Critique needs live AI. No two-instance Redis sync. |
+
 ## Run locally
 
-Use Node.js 24 with built-in SQLite and a recent Chrome or Edge. The app and API tests have no npm dependencies. From the repository root in PowerShell, run
+For a file-based configuration, copy the example once if you do not have a local `.env`. The sample uses local rules, binds to localhost and enables the evaluation API. Shell variables override file values.
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+node --env-file=.env server.mjs
+```
+
+Keep `.env` private. For live Gemini, change `AI_PROVIDER` to `gemini` and set the key privately, or use the hidden prompt below. On alwaysdata use its environment settings and assigned IP and port. The example selects `gemini-3.5-flash-lite` explicitly when using Gemini.
+
+Alternatively, use Node.js 24 with built-in SQLite and a recent Chrome or Edge. The app and API tests need no package installation. `npm.cmd start` uses the process environment and does not load `.env` automatically. From the repository root in PowerShell, run
 
 ```powershell
 $env:HOST = "localhost"
@@ -75,7 +114,7 @@ Open **•••** for retrospective and journey templates, voice input (require
 
 Choose **Facilitate → Create diagram** with a prompt such as “Design a URL shortener with a gateway, cache, service and database.” Mirro arranges linked components in columns, labels and colors them by role and routes connectors between cards. Drag a card to adjust the layout. Undo removes the generated batch in one step.
 
-The AI panel shows the current stage and elapsed time. You can dismiss it while work continues, cancel generation or retry a failed request. Design critique posts comments and cannot be cancelled mid-post. A retry may consume provider quota.
+The AI panel shows the current stage and elapsed time. You can dismiss it while work continues, cancel generation or retry a failed request. Design critique posts comments and cannot be cancelled mid-post. Gemini HTTP 500, 502, 503 and 504 responses trigger one automatic retry within the original 50-second request deadline unless the provider requests a wait longer than five seconds or supplies an invalid delay. A retry may consume provider quota. If the error persists, note the provider and HTTP status shown in the panel. The site health check does not test Gemini.
 
 With the same isolated Chrome setup used for the smoke test below, run `node features.mjs` with `AI_PROVIDER=local` on the server. The test simulates a rate limit, retries generation and checks shortcuts, statistics and downloads under `dist/review`.
 
@@ -101,12 +140,27 @@ Facilitate ── POST /ai ── worker thread ── client edit batch ── 
 * **Undo.** Each tab records inverse fields for local batches. Undo checks the field stamp to avoid overwriting a later remote change. The AI requester can undo a whole result in one step and everyone sees the inverse. Other users do not inherit the requester's undo stack. Reload clears it.
 * **Realtime.** [HTTP routing](http.mjs), API, persistence and streaming share one Node process. Presence is transient. Each AI request starts a separate worker thread with a 60-second timeout. The client must stay connected to receive and apply the result. There is no durable AI queue or Redis fan-out.
 
+## AI usage log
+
+This development log summarizes the assistance used to build Mirro. It contains no private prompts, credentials or board content.
+
+| Work | Tool and contribution | Checks and limitations |
+| --- | --- | --- |
+| Collaboration and storage | OpenAI Codex assisted with the canvas, field-level CRDT, synchronization, SQLite storage and role enforcement. | Node tests cover reordered writes, access denial, compaction and restart. |
+| Product features | Codex assisted with comments, notifications, export geometry, diagram layout and AI progress controls. | Chrome tests exercise role changes, mentions, export and retry. |
+| AI integration | Codex assisted with worker requests, response validation, quota fallback and retry handling. The app supports Gemini and OpenAI. | Provider tests use simulated responses. The project owner confirmed Gemini generation on the hosted site after a model change. |
+| Performance and release | Codex assisted with startup optimization, benchmarking, packaging, documentation and the walkthrough. | Separate browser checks measure edit readiness and verify the release archive. |
+| Submission review | Codex compared the Round 2 contract with the implementation and added a browser check for role access and live API changes. | Run `node evaluation.mjs` against an evaluation-enabled instance. |
+
+The server's `ai_usage` table is a rolling rate-limit counter. It stores board IDs and request times, with no prompt text, response bodies or API keys. See [Facilitation modes](#facilitation-modes) for data sent to providers.
+
 ## Evaluation API
 
 Enable with `ENABLE_EVAL=true`. The default is off. Start with `POST /api/eval/session` without credentials. The JSON response contains `board_id`, `owner_token`, `editor_token`, `commenter_token` and `viewer_token`. Open `/#<board_id>/<token>` in a browser. For HTTP calls use `Authorization: Bearer <token>`.
 
 | Method and path | Effect |
 | --- | --- |
+| POST /api/eval/session | Creates a fresh board and returns the four role tokens listed above |
 | GET /api/boards/{board_id}/objects | Returns `{"objects":[...]}` for any role |
 | POST /api/boards/{board_id}/objects | Owner/editor creates an object and receives `{"id":"..."}` |
 | PATCH /api/boards/{board_id}/objects/{id} | Owner/editor changes supplied fields |
@@ -119,7 +173,22 @@ Example body for creation
 
 Other types are `rect`, `ellipse`, `text`, `connector` and `frame`. Commenters can post to object threads. Viewers can read and send cursor positions. Only owners issue share links.
 
+### Exact tool names
+
+The canvas exposes `select` and `pan` for navigation. The six object tools and API type values are exactly `sticky`, `rect`, `ellipse`, `text`, `connector` and `frame`. The GET response includes `id`, `type`, `x`, `y`, `w`, `h` and `text` for objects created through these hooks. API writes use the same field registers, change log and live stream as canvas edits.
+
+Mirro also accepts the following task values on `POST /api/boards/{board_id}/ai`. These are Mirro's internal names. The Round 2 brief specifies the three facilitator behaviors and the six object names.
+
+| Facilitate menu | Task | Input |
+| --- | --- | --- |
+| Cluster selected stickies | `cluster` | `ids` of selected notes |
+| Create diagram | `diagram` | `prompt` describing the system |
+| Summarize & list actions | `summary` | Server reads the board |
+| Critique system design (bonus) | `critique` | Server reads labelled shapes and links |
+
 ## Verification
+
+With Chrome and Playwright installed as described below, run `node evaluation.mjs` against a running server with `ENABLE_EVAL=true`. It defaults to localhost port 3000. Set `BASE_URL` to change the target. It creates one persistent evaluation board, checks the sign-in page in a clean Chrome context, opens all four roles, tests every object type and verifies an API update in the open canvas. It does not call an AI provider.
 
 ### Benchmark a 2,000-object board
 
@@ -173,7 +242,7 @@ DB=/home/mirro-demo/mirro-data/mirro.sqlite
 SQLITE_JOURNAL=DELETE
 ENABLE_EVAL=true
 AI_PROVIDER=gemini
-GEMINI_MODEL=gemini-3.1-flash-lite
+GEMINI_MODEL=gemini-3.5-flash-lite
 AI_BOARD_PER_MINUTE=6
 AI_DAILY_LIMIT=100
 AI_CONCURRENCY=2

@@ -24,6 +24,7 @@ jobs:
           trap 'kill "$pid" || true' EXIT
           curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3107/healthz
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.55.1
+          PLAYWRIGHT_PATH="$RUNNER_TEMP/browser/node_modules/playwright" BASE_URL=http://127.0.0.1:3107 node evaluation.mjs
           PLAYWRIGHT_PATH="$RUNNER_TEMP/browser/node_modules/playwright" BASE_URL=http://127.0.0.1:3107 node smoke.mjs
           PLAYWRIGHT_PATH="$RUNNER_TEMP/browser/node_modules/playwright" BASE_URL=http://127.0.0.1:3107 node features.mjs
           test -s "$DB"

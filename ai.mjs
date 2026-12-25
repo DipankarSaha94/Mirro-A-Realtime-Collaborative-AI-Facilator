@@ -1,3 +1,5 @@
+import {setTimeout as delay} from 'node:timers/promises';
+
 export function configuration(env = process.env) {
     const provider = env.AI_PROVIDER?.toLowerCase() || (env.GEMINI_API_KEY ? 'gemini' : env.OPENAI_API_KEY ? 'openai' : 'local');
     if (provider === 'local') return { provider, model: 'rules' };
@@ -53,12 +55,29 @@ export async function generate(job, local, env = process.env, request = fetch) {
         messages:[{role:'system', content:instruction}, {role:'user', content:data}]
     };
     try {
-        const response = await request(url, {method:'POST', headers:{...headers,'Content-Type':'application/json'},
-            body:JSON.stringify(body), signal:AbortSignal.timeout(50000), redirect:'error'});
+        // Keep both attempts inside the worker's deadline. Never forward provider response bodies.
+        const signal = AbortSignal.timeout(50000);
+        const send = () => request(url, {method:'POST', headers:{...headers,'Content-Type':'application/json'},
+            body:JSON.stringify(body), signal, redirect:'error'});
+        let response = await send();
+        if (gemini && [500,502,503,504].includes(response.status)) {
+            const retryAfter = response.headers?.get('retry-after');
+            const wait = !retryAfter ? 1000 : /^\d+$/.test(retryAfter)
+                ? Number(retryAfter)*1000 : Date.parse(retryAfter)-Date.now();
+            if (Number.isFinite(wait) && wait <= 5000) {
+                await response.body?.cancel();
+                await delay(Math.max(1000,wait), undefined, {signal});
+                response = await send();
+            }
+        }
         if (response.status === 429 && task !== 'critique') return {...local(), provider:'local', fallback:'quota'};
         if (!response.ok) {
             const errors = {400:'Check your API key and model settings.',401:'Check your API key.',403:'Check API key permissions.',404:'Model unavailable. Check your model setting.',429:'Quota reached. Try again later.'};
-            return {error:errors[response.status] || 'Provider unavailable. Try again later.'};
+            const name = gemini ? 'Gemini' : 'OpenAI';
+            const reason = errors[response.status] || (response.status >= 500
+                ? 'Service temporarily unavailable. Try again later.'
+                : 'Request failed. Check the provider settings.');
+            return {error:name+' (HTTP '+response.status+'). '+reason};
         }
         const payload = await response.json();
         const output = gemini ? payload.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text).join('')

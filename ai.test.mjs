@@ -13,6 +13,31 @@ const cases = {
 const reply = result => Response.json({candidates:[{content:{parts:[{text:JSON.stringify(result)}]}}]});
 const local = () => ({summary:'demo', actions:[]});
 
+test('Gemini retries a temporary outage once and only applies the final result', async () => {
+    const job = {task:'summary',notes};
+    const signals=[];
+    const result=await generate(job,assert.fail,env,async (_,opts)=>{
+        signals.push(opts.signal);
+        return signals.length===1 ? new Response(null,{status:503}) : reply(cases.summary);
+    });
+    assert.deepEqual(result,{...cases.summary,provider:'gemini'});
+    assert.equal(signals.length,2);
+    assert.equal(signals[0],signals[1]);
+});
+
+test('repeated outages expose only the status and respect long retry delays',async ()=>{
+    for (const [status,after,count] of [[503,'1',2],[502,'90',1],[403,'1',1]]) {
+        let calls=0;
+        const result=await generate({task:'critique',notes},assert.fail,env,async ()=>{
+            calls++;
+            return new Response('private upstream detail',{status,headers:{'Retry-After':after}});
+        });
+        assert.equal(calls,count);
+        assert.ok(result.error.includes('Gemini (HTTP '+status+')'));
+        assert.ok(!result.error.includes('private'));
+    }
+});
+
 test('Gemini uses a server-only header and validates all four tasks', async () => {
     assert.deepEqual(configuration(env), {provider:'gemini', model:'gemini-3.1-flash-lite'});
     for (const [task, value] of Object.entries(cases)) {
